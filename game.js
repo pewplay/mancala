@@ -1,290 +1,903 @@
-// ================================================================
-//  MANCALA — PewPlay
-//  @bg #2b1b12
-//  @accent #e9a23b
-//  Regole Kalah: 6 buche per lato, 4 semi. Turno extra nel granaio,
-//  cattura sulle buche vuote. Semina animata seme per seme.
-//  Indici: 0-5 buche giocatore, 6 granaio giocatore, 7-12 avversario, 13 granaio avversario.
-// ================================================================
+/* Mancala by PewPlay — original PewPlay game, revised.
+   Kalah rules kept from the original: six pits per side, 3-6 seeds per pit,
+   sow counter-clockwise skipping the rival store, extra turn when the last
+   seed lands in your store, capture from an empty pit on your side, the side
+   that empties first ends the game and the rest is swept to its owner.
+   Computer levels and logic are the original ones (Easy/Medium/Hard =
+   minimax depth 1/4/8 on the store difference, Easy plays at random half
+   the time). Old save keys kept: mode, level, seeds, stats-<level>, muted.
+   Turn-based multiplayer: no pewplay-net.js, no latency rule 4a, no
+   lag-test. Online uses the common lobby; the host arbitrates every move
+   (the guest sends only the pit it wants to sow) and broadcasts the public
+   board plus the sowing animation. Nothing is hidden in Mancala.
+   Indices: 0-5 Coral pits, 6 Coral store, 7-12 Teal pits, 13 Teal store. */
 (function () {
   'use strict';
-  const { rand, sfx, store } = PP;
 
-  const GAME_ID = 'mancala';
-  const MODES = ['vs Computer', '2 Players'];
-  const LEVELS = ['Easy', 'Medium', 'Hard'];
-  const DEPTH = [1, 4, 8];
-  const SEED_COLS = ['#e94f4f', '#3fb6e8', '#f2c14e', '#6fd06b', '#b57bef', '#ff8f3f'];
+  var GAME_ID = 'mancala';
+  var LEVELS = ['Easy', 'Medium', 'Hard'];
+  var DEPTH = [1, 4, 8];
+  var SEED_COLS = ['#e94f4f', '#3fb6e8', '#f2c14e', '#6fd06b', '#b57bef', '#ff8f3f'];
+  var MARKS = { 1: '●', 2: '■' };
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  let mode = 0, level = 1, seedsPer = 4;
-  let pits, turn, sowing, aiTimer, done, msg, msgT;
-  let seeds = [];     // { pit, ox, oy, col, x, y } posizioni visive
-  let geo;
-
-  // ── REGOLE ──────────────────────────────────────
-  const store1 = p => (p === 1 ? 6 : 13);
-  const side = (p, i) => (p === 1 ? i >= 0 && i <= 5 : i >= 7 && i <= 12);
-  function simulate(b, p, i) {
-    let n = b[i]; b[i] = 0; let k = i;
-    while (n > 0) { k = (k + 1) % 14; if (k === store1(3 - p)) continue; b[k]++; n--; }
-    let extra = k === store1(p);
-    if (side(p, k) && b[k] === 1) { const opp = 12 - k; if (b[opp] > 0) { b[store1(p)] += b[opp] + 1; b[opp] = 0; b[k] = 0; } }
-    return { last: k, extra };
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function store(k, v) {
+    try {
+      if (v === undefined) {
+        var raw = localStorage.getItem(GAME_ID + ':' + k);
+        return raw === null ? null : JSON.parse(raw);
+      }
+      if (v === null) localStorage.removeItem(GAME_ID + ':' + k);
+      else localStorage.setItem(GAME_ID + ':' + k, JSON.stringify(v));
+    } catch (e) { /* storage full or blocked */ }
+    return null;
   }
-  const sideEmpty = (b, p) => (p === 1 ? [0, 1, 2, 3, 4, 5] : [7, 8, 9, 10, 11, 12]).every(i => !b[i]);
-  function sweep(b) { for (let i = 0; i < 6; i++) { b[6] += b[i]; b[i] = 0; } for (let i = 7; i < 13; i++) { b[13] += b[i]; b[i] = 0; } }
-  const valid = (b, p) => (p === 1 ? [0, 1, 2, 3, 4, 5] : [7, 8, 9, 10, 11, 12]).filter(i => b[i] > 0);
 
+  /* ---------- sound (WebAudio, from code) ---------- */
+  var muted = store('muted') === true;
+  var AC = null, master = null;
+  function audio() {
+    if (!AC) {
+      try {
+        AC = new (window.AudioContext || window.webkitAudioContext)();
+        master = AC.createGain(); master.gain.value = 0.5; master.connect(AC.destination);
+      } catch (e) { AC = null; }
+    }
+    if (AC && AC.state === 'suspended') AC.resume();
+    return AC;
+  }
+  function tone(freq, dur, type, vol, slide, delay) {
+    if (muted || !audio()) return;
+    var t0 = AC.currentTime + (delay || 0);
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t0);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t0 + dur);
+    g.gain.setValueAtTime(vol || 0.08, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function sClick() { tone(660, 0.07, 'triangle', 0.04); }
+  function sPick() { tone(380, 0.05, 'triangle', 0.07); }
+  function sDrop(left) { tone(500 + left * 25, 0.04, 'sine', 0.07); }
+  function sCapture() { [523, 659, 784].forEach(function (f, i) { tone(f, 0.15, 'triangle', 0.08, null, i * 0.05); }); }
+  function sExtra() { [660, 990].forEach(function (f, i) { tone(f, 0.12, 'triangle', 0.07, null, i * 0.05); }); }
+  function sBad() { tone(170, 0.08, 'square', 0.04); }
+  function sWin() { [392, 523, 659, 784, 1046].forEach(function (f, i) { tone(f, 0.2, 'triangle', 0.07, null, i * 0.11); }); }
+  function sLose() { tone(330, 0.28, 'triangle', 0.06, 196); }
+
+  /* ---------- rules (original) ---------- */
+  function storeOf(p) { return p === 1 ? 6 : 13; }
+  function sideOf(p, i) { return p === 1 ? (i >= 0 && i <= 5) : (i >= 7 && i <= 12); }
+  function sideEmpty(b, p) {
+    var idx = p === 1 ? [0, 1, 2, 3, 4, 5] : [7, 8, 9, 10, 11, 12];
+    return idx.every(function (i) { return !b[i]; });
+  }
+  function sweep(b) {
+    for (var i = 0; i < 6; i++) { b[6] += b[i]; b[i] = 0; }
+    for (var j = 7; j < 13; j++) { b[13] += b[j]; b[j] = 0; }
+  }
+  function validPits(b, p) {
+    return (p === 1 ? [0, 1, 2, 3, 4, 5] : [7, 8, 9, 10, 11, 12])
+      .filter(function (i) { return b[i] > 0; });
+  }
+  /* Sow pit i for player p on board b (mutated). Returns the move record. */
+  function simulate(b, p, i) {
+    var n = b[i]; b[i] = 0; var k = i, path = [];
+    while (n > 0) {
+      k = (k + 1) % 14;
+      if (k === storeOf(3 - p)) continue;
+      b[k]++; n--; path.push(k);
+    }
+    var extra = k === storeOf(p), capture = null;
+    if (sideOf(p, k) && b[k] === 1 && b[12 - k] > 0) {
+      capture = { at: k, opp: 12 - k, gain: b[12 - k] + 1 };
+      b[storeOf(p)] += capture.gain; b[12 - k] = 0; b[k] = 0;
+    }
+    return { from: i, path: path, last: k, extra: extra, capture: capture };
+  }
   function minimax(b, depth, alpha, beta, p) {
-    if (sideEmpty(b, 1) || sideEmpty(b, 2)) { const c = b.slice(); sweep(c); return (c[13] - c[6]) * 100; }
+    if (sideEmpty(b, 1) || sideEmpty(b, 2)) {
+      var c = b.slice(); sweep(c); return (c[13] - c[6]) * 100;
+    }
     if (depth === 0) return b[13] - b[6];
-    let best = p === 2 ? -Infinity : Infinity;
-    for (const i of valid(b, p)) {
-      const c = b.slice(); const r = simulate(c, p, i);
-      const v = minimax(c, depth - 1, alpha, beta, r.extra ? p : 3 - p);
-      if (p === 2) { best = Math.max(best, v); alpha = Math.max(alpha, v); } else { best = Math.min(best, v); beta = Math.min(beta, v); }
+    var best = p === 2 ? -Infinity : Infinity;
+    var opts = validPits(b, p);
+    for (var n = 0; n < opts.length; n++) {
+      var cc = b.slice(); var r = simulate(cc, p, opts[n]);
+      var v = minimax(cc, depth - 1, alpha, beta, r.extra ? p : 3 - p);
+      if (p === 2) { best = Math.max(best, v); alpha = Math.max(alpha, v); }
+      else { best = Math.min(best, v); beta = Math.min(beta, v); }
       if (beta <= alpha) break;
     }
     return best;
   }
+  function shuffled(a) {
+    a = a.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = (Math.random() * (i + 1)) | 0, t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+  /* Original computer move (player 2). */
   function aiMove() {
-    const opts = PP.shuffle(valid(pits, 2));
+    var opts = shuffled(validPits(S.pits, 2));
     if (level === 0 && Math.random() < 0.5) return opts[0];
-    let best = opts[0], bv = -Infinity;
-    for (const i of opts) { const c = pits.slice(); const r = simulate(c, 2, i); const v = minimax(c, DEPTH[level] - 1, -Infinity, Infinity, r.extra ? 2 : 1) + (r.extra ? 0.5 : 0); if (v > bv) { bv = v; best = i; } }
+    var best = opts[0], bv = -Infinity;
+    opts.forEach(function (i) {
+      var c = S.pits.slice(); var r = simulate(c, 2, i);
+      var v = minimax(c, DEPTH[level] - 1, -Infinity, Infinity, r.extra ? 2 : 1) + (r.extra ? 0.5 : 0);
+      if (v > bv) { bv = v; best = i; }
+    });
+    return best;
+  }
+  /* Best pit for player p by the same search, full depth (for Hint). */
+  function bestPit(b, p) {
+    var sign = p === 2 ? 1 : -1, best = null, bv = -Infinity;
+    validPits(b, p).forEach(function (i) {
+      var c = b.slice(); var r = simulate(c, p, i);
+      var v = sign * minimax(c, 7, -Infinity, Infinity, r.extra ? p : 3 - p) + (r.extra ? 0.5 : 0);
+      if (v > bv) { bv = v; best = { pit: i, rec: r }; }
+    });
     return best;
   }
 
-  // ── GEOMETRIA ───────────────────────────────────
-  function layout() {
-    const W = PP.W, H = PP.H, top = 64;
-    const vertical = H > W * 1.15;   // in verticale la tavola viene ruotata
-    const longSide = vertical ? H - top - 20 : W - 24;
-    const shortSide = vertical ? W - 24 : H - top - 30;
-    const unit = Math.min(longSide / 8.4, shortSide / 2.9);
-    const bw = unit * 8.4, bh = unit * 2.9;
-    geo = { unit, vertical, bw, bh, cx: W / 2, cy: top + (H - top) / 2 };
+  /* ---------- DOM ---------- */
+  function $(id) { return document.getElementById(id); }
+  var startEl = $('start'), stageEl = $('stage'), hudEl = $('hud');
+  var overlayEl = $('overlay'), resultEl = $('result'), hintEl = $('hint');
+  var hudTurn = $('hud-turn'), hudScore = $('hud-score'), recordEl = $('record');
+  var boardEl = $('board'), pitBtnsEl = $('pit-btns'), hintBtn = $('btn-hint');
+
+  /* ---------- state ---------- */
+  var mode = 'cpu';                 // cpu | duo | online
+  var level = clamp(store('level') === null ? 1 : store('level'), 0, 2);
+  var seedsPer = clamp(store('seeds') === null ? 4 : store('seeds'), 3, 6);
+  var playing = false, paused = false, panelOpen = false, counted = false;
+  var room = null, mySeat = 1, hostSeat = 1;
+  var stateSeq = 0, appliedSeq = 0, localLock = false;
+  var againMe = false, againPeer = false;
+  var lastPeerSeen = 0, lastPeerBeat = 0, beatTimer = 0, waitingShown = false, hiddenSince = 0;
+  var timers = [];
+  function after(sec, fn) { timers.push({ t: sec, fn: fn }); }
+  var S = null;   // authoritative state (cpu / duo / online host)
+  var G = null;   // guest snapshot view (online guest)
+  var anim = null, animId = 0;      // sowing animation (local visual)
+  var hintPit = -1;
+
+  function resetGame() {
+    var pits = [];
+    for (var i = 0; i < 14; i++) pits.push(i === 6 || i === 13 ? 0 : seedsPer);
+    S = { pits: pits, turn: 1, phase: 'choose', last: { kind: 'start' }, over: false, winner: 0 };
+    anim = null; hintPit = -1;
   }
-  // centro di una buca in coordinate schermo
+  function view() { return (mode === 'online' && mySeat !== hostSeat) ? G : S; }
+  function names() {
+    if (mode === 'cpu') return { 1: 'You', 2: 'Computer' };
+    if (mode === 'duo') return { 1: 'Player 1', 2: 'Player 2' };
+    var n = {};
+    n[mySeat] = 'You'; n[3 - mySeat] = 'Rival';
+    return n;
+  }
+  function colorName(p) { return p === 1 ? 'Coral' : 'Teal'; }
+  function isYou(p) { return mode !== 'duo' && p === (mode === 'cpu' ? 1 : mySeat); }
+  function humanTurnSeat() {
+    /* whose pits the numbered buttons show */
+    var v = view(); if (!v) return 1;
+    if (mode === 'cpu') return 1;
+    if (mode === 'online') return mySeat;
+    return v.turn;
+  }
+  function canAct() {
+    var v = view();
+    if (!playing || !v || panelOpen || localLock || anim || v.over) return false;
+    if (v.phase !== 'choose') return false;
+    if (mode === 'cpu') return v.turn === 1;
+    if (mode === 'online') return v.turn === mySeat;
+    return true;
+  }
+
+  /* ---------- move flow (authoritative side) ---------- */
+  function doMove(p, i) {
+    if (!S || S.over || S.phase !== 'choose' || S.turn !== p) return false;
+    if (!sideOf(p, i) || !S.pits[i]) return false;
+    var pre = S.pits.slice();
+    var rec = simulate(S.pits, p, i);
+    rec.mover = p;
+    var ended = sideEmpty(S.pits, 1) || sideEmpty(S.pits, 2);
+    if (ended) {
+      sweep(S.pits);
+      S.over = true;
+      S.winner = S.pits[6] > S.pits[13] ? 1 : S.pits[13] > S.pits[6] ? 2 : 3;
+    }
+    S.phase = 'sowing';
+    S.last = { kind: 'move', mover: p, from: rec.from, last: rec.last,
+               extra: rec.extra, capture: rec.capture ? rec.capture.gain : 0, ended: ended };
+    hintPit = -1; hintEl.textContent = '';
+    startAnim(pre, rec);
+    broadcast(); render();
+    return true;
+  }
+  function startAnim(pre, rec) {
+    anim = { id: ++animId, pre: pre, from: rec.from, path: rec.path,
+             capture: rec.capture, mover: rec.mover, extra: rec.extra,
+             t: 0, step: 0, sounded: 0 };
+    sPick();
+  }
+  function animDuration(a) {
+    var iv = reduced ? 0.04 : 0.16;
+    return a.path.length * iv + (a.capture ? 0.5 : 0.28);
+  }
+  function resolveAfterAnim() {
+    /* authoritative side only */
+    if (!S || S.phase !== 'sowing') return;
+    var last = S.last;
+    if (S.over) {
+      S.phase = 'over';
+      finishGame();
+    } else {
+      S.phase = 'choose';
+      if (!last.extra) S.turn = 3 - S.turn;
+      saveContinue();
+    }
+    broadcast(); render();
+    if (S.over) after(reduced ? 0.3 : 1.1, gameOverPanel);
+    else advance();
+  }
+  function advance() {
+    if (!playing || !S || S.over || S.phase !== 'choose') return;
+    if (mode === 'cpu' && S.turn === 2) {
+      after(reduced ? 0.25 : 0.7, function () {
+        if (playing && mode === 'cpu' && S && !S.over && S.phase === 'choose' && S.turn === 2)
+          doMove(2, aiMove());
+      });
+    }
+  }
+  function finishGame() {
+    store('save', null); syncContinue();
+    if (mode === 'cpu' && !counted) {
+      counted = true;
+      var st = store('stats-' + level) || { w: 0, l: 0 };
+      if (S.winner === 1) st.w++;
+      if (S.winner === 2) st.l++;
+      store('stats-' + level, st); updateRecord();
+    }
+    if (mode === 'duo' || S.winner === 3 || isYou(S.winner)) sWin(); else sLose();
+  }
+  function saveContinue() {
+    if (mode === 'online' || !S || S.over) return;
+    store('save', { mode: mode, level: level, seedsPer: seedsPer, pits: S.pits, turn: S.turn });
+    syncContinue();
+  }
+
+  /* ---------- texts ---------- */
+  function lastText(v) {
+    var n = names(), last = v.last || { kind: 'start' };
+    if (v.over) {
+      if (v.winner === 3) return 'Draw! ' + v.pits[6] + ' – ' + v.pits[13] + '.';
+      var w = v.winner;
+      return MARKS[w] + ' ' + (mode === 'duo' ? n[w] + ' wins' : isYou(w) ? 'You win' : n[w] + ' wins') +
+        ' ' + v.pits[6] + ' – ' + v.pits[13] + '!';
+    }
+    if (last.kind === 'start')
+      return MARKS[v.turn] + ' ' + (isYou(v.turn) ? 'Your turn' : n[v.turn] + ' to move') +
+        ' — sow one of the ' + colorName(v.turn) + ' pits.';
+    var who = isYou(last.mover) ? 'You' : n[last.mover];
+    var msg = '';
+    if (last.capture) msg = who + (isYou(last.mover) ? ' capture' : ' captures') + ' ' + last.capture + ' seeds! ';
+    if (last.extra && !last.ended)
+      msg += who + (isYou(last.mover) ? ' land' : ' lands') + ' in the store — extra turn.';
+    if (msg) return msg;
+    return MARKS[v.turn] + ' ' + (isYou(v.turn) ? 'Your turn.' : n[v.turn] + ' to move.');
+  }
+  function hintText() {
+    var v = view();
+    if (!v || v.over) return '';
+    if (mode === 'cpu' && v.turn === 2) return 'The computer is thinking…';
+    if (canAct()) return 'Tap a glowing pit, or press 1–6. Land in your store for an extra turn.';
+    if (mode === 'online' && v.turn !== mySeat) return 'Waiting for your rival…';
+    return '';
+  }
+
+  /* ---------- board drawing ---------- */
+  var geo = null;
+  function layout() {
+    var w = boardEl.clientWidth, h = boardEl.clientHeight;
+    if (!w || !h) return null;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (boardEl.width !== Math.round(w * dpr)) {
+      boardEl.width = Math.round(w * dpr); boardEl.height = Math.round(h * dpr);
+    }
+    var vertical = h > w;
+    var unit = Math.min((vertical ? h : w) / 8.4, (vertical ? w : h) / 2.9);
+    geo = { w: w, h: h, dpr: dpr, vertical: vertical, unit: unit, cx: w / 2, cy: h / 2 };
+    return geo;
+  }
   function pitPos(i) {
-    const { unit, vertical, cx, cy } = geo;
-    let lx, ly; // coordinate "orizzontali" con l'origine al centro tavola
+    var lx, ly;
     if (i === 6) { lx = 3.55; ly = 0; }
     else if (i === 13) { lx = -3.55; ly = 0; }
     else if (i < 6) { lx = -2.5 + i; ly = 0.68; }
     else { lx = 2.5 - (i - 7); ly = -0.68; }
-    lx *= unit; ly *= unit;
-    return vertical ? { x: cx - ly, y: cy + lx } : { x: cx + lx, y: cy + ly };
+    lx *= geo.unit; ly *= geo.unit;
+    return geo.vertical ? { x: geo.cx - ly, y: geo.cy + lx } : { x: geo.cx + lx, y: geo.cy + ly };
   }
-  const pitR = i => (i === 6 || i === 13 ? geo.unit * 0.42 : geo.unit * 0.42);
-
-  function placeSeeds() {
-    // assegna a ogni seme una posizione nella sua buca
-    const counts = Array(14).fill(0);
-    for (const s of seeds) {
-      const k = counts[s.pit]++;
-      const big = s.pit === 6 || s.pit === 13;
-      const a = k * 2.4, rr = Math.min(1, Math.sqrt(k) * 0.24) * (big ? 1 : 0.8);
-      let ox = Math.cos(a) * rr, oy = Math.sin(a) * rr;
-      if (big) oy *= 1.9;
-      if (big && geo.vertical) [ox, oy] = [oy, ox];
-      s.ox = ox; s.oy = oy;
+  function displayPits(v) {
+    if (!anim) return v.pits;
+    var cur = anim.pre.slice();
+    cur[anim.from] = 0;
+    for (var j = 0; j < anim.step && j < anim.path.length; j++) cur[anim.path[j]]++;
+    if (anim.step >= anim.path.length && anim.capture && anim.t > anim.path.length * (reduced ? 0.04 : 0.16) + 0.18) {
+      cur[anim.capture.at] = 0; cur[anim.capture.opp] = 0;
+      cur[storeOf(anim.mover)] += anim.capture.gain;
     }
+    return cur;
   }
-
-  function start() {
-    layout();
-    pits = [seedsPer, seedsPer, seedsPer, seedsPer, seedsPer, seedsPer, 0, seedsPer, seedsPer, seedsPer, seedsPer, seedsPer, seedsPer, 0];
-    seeds = [];
-    for (let i = 0; i < 14; i++) for (let k = 0; k < pits[i]; k++) seeds.push({ pit: i, col: PP.pick(SEED_COLS), x: 0, y: 0, ox: 0, oy: 0 });
-    placeSeeds();
-    for (const s of seeds) { const p = pitPos(s.pit); s.x = p.x + s.ox * pitR(s.pit); s.y = p.y + s.oy * pitR(s.pit); }
-    turn = 1; sowing = null; aiTimer = 0; done = false; msg = ''; msgT = 0;
+  function seedOffset(pit, k, big) {
+    var a = k * 2.4 + pit * 1.7, rr = Math.min(1, Math.sqrt(k) * 0.24) * (big ? 1 : 0.8);
+    var ox = Math.cos(a) * rr, oy = Math.sin(a) * rr;
+    if (big) { if (geo.vertical) ox *= 1.9; else oy *= 1.9; }
+    return { x: ox, y: oy };
   }
-
-  // ── SEMINA ANIMATA ──────────────────────────────
-  function play(i) {
-    if (sowing || done || !pits[i] || !side(turn, i)) return;
-    const hand = seeds.filter(s => s.pit === i);
-    sowing = { from: i, hand, k: i, t: 0, p: turn };
-    pits[i] = 0;
-    sfx.tone(380, 0.05, 'triangle', 0.1);
+  function rr(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
-
-  function stepSow() {
-    const so = sowing;
-    let k = so.k;
-    do { k = (k + 1) % 14; } while (k === store1(3 - so.p));
-    so.k = k;
-    const s = so.hand.shift();
-    s.pit = k; pits[k]++;
-    sfx.tone(500 + so.hand.length * 25, 0.04, 'sine', 0.1);
-    placeSeeds();
-    if (!so.hand.length) endSow();
-  }
-
-  function endSow() {
-    const p = sowing.p, k = sowing.k;
-    sowing = null;
-    let extra = k === store1(p);
-    if (side(p, k) && pits[k] === 1 && pits[12 - k] > 0) {
-      const opp = 12 - k, gain = pits[opp] + 1;
-      for (const s of seeds) if (s.pit === opp || s.pit === k) s.pit = store1(p);
-      pits[store1(p)] += gain; pits[opp] = 0; pits[k] = 0;
-      placeSeeds();
-      showMsg(`Capture! +${gain}`);
-      const pp = pitPos(store1(p));
-      PP.burst(pp.x, pp.y, ['#ffd166', '#fff'], 18, 180, 3, 0.7, 0);
-      sfx.chord([523, 659, 784], 0.15, 'triangle', 0.12, 0.05);
-    }
-    if (sideEmpty(pits, 1) || sideEmpty(pits, 2)) {
-      for (const s of seeds) if (s.pit < 6) s.pit = 6; else if (s.pit > 6 && s.pit < 13) s.pit = 13;
-      sweep(pits); placeSeeds();
-      return finish();
-    }
-    if (extra) { showMsg('Extra turn!'); sfx.chord([660, 990], 0.12, 'triangle', 0.1, 0.05); }
-    else turn = 3 - turn;
-    if (mode === 0 && turn === 2) aiTimer = 0.7;
-  }
-
-  function showMsg(m) { msg = m; msgT = 1.4; }
-
-  function finish() {
-    done = true;
-    const a = pits[6], b = pits[13];
-    const w = a > b ? 1 : b > a ? 2 : 3;
-    const key = `stats-${level}`, st = store.get(key, { w: 0, l: 0 });
-    if (mode === 0) { if (w === 1) st.w++; if (w === 2) st.l++; store.set(key, st); }
-    if (w === 2 && mode === 0) sfx.lose(); else sfx.win();
-    const title = w === 3 ? 'Draw!' : mode === 1 ? `${w === 1 ? 'Player 1' : 'Player 2'} wins!` : w === 1 ? 'You win!' : 'Computer wins';
-    PP.game.overDelay = 1200;
-    PP.over(title, `${a} – ${b}${mode === 0 ? `\n${LEVELS[level]}: ${st.w} wins · ${st.l} losses` : ''}`);
-  }
-
-  function update(dt) {
-    msgT = Math.max(0, msgT - dt);
-    if (sowing) { sowing.t += dt; if (sowing.t > 0.16) { sowing.t = 0; stepSow(); } }
-    else if (!done && mode === 0 && turn === 2) { aiTimer -= dt; if (aiTimer <= 0) play(aiMove()); }
-    // i semi scivolano verso il loro posto
-    for (const s of seeds) {
-      const p = pitPos(s.pit), r = pitR(s.pit);
-      const tx = p.x + s.ox * r, ty = p.y + s.oy * r;
-      s.x += (tx - s.x) * Math.min(1, dt * 14); s.y += (ty - s.y) * Math.min(1, dt * 14);
-    }
-    if (sowing) for (let i = 0; i < sowing.hand.length; i++) {
-      const s = sowing.hand[i], p = pitPos(sowing.k);
-      s.x += (p.x + (i % 3 - 1) * 6 - s.x) * Math.min(1, dt * 10); s.y += (p.y - geo.unit * 0.55 - Math.floor(i / 3) * 6 - s.y) * Math.min(1, dt * 10);
-    }
-  }
-
-  // ── DISEGNO ─────────────────────────────────────
-  function draw(ctx, W, H) {
-    layout();
-    const bg = ctx.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, Math.max(W, H) * 0.7);
-    bg.addColorStop(0, '#4a2f1d'); bg.addColorStop(1, '#1a0f08');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-    if (!pits) return;
-    const { unit, vertical, bw, bh, cx, cy } = geo;
-    const w = vertical ? bh : bw, hh = vertical ? bw : bh;
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
-    const wood = ctx.createLinearGradient(cx - w / 2, cy - hh / 2, cx + w / 2, cy + hh / 2);
-    wood.addColorStop(0, '#b8763f'); wood.addColorStop(0.5, '#9a5e2e'); wood.addColorStop(1, '#7d4a22');
-    PP.rr(cx - w / 2, cy - hh / 2, w, hh, unit * 0.6); ctx.fillStyle = wood; ctx.fill(); ctx.restore();
-    // venature
-    ctx.save(); PP.rr(cx - w / 2, cy - hh / 2, w, hh, unit * 0.6); ctx.clip();
+  function drawBoard() {
+    var v = view(); if (!v) return;
+    if (!layout()) return;
+    var ctx = boardEl.getContext('2d');
+    ctx.setTransform(geo.dpr, 0, 0, geo.dpr, 0, 0);
+    ctx.clearRect(0, 0, geo.w, geo.h);
+    var light = document.documentElement.dataset.theme === 'light';
+    var unit = geo.unit, vertical = geo.vertical;
+    var bw = unit * 8.4, bh = unit * 2.9;
+    var w = vertical ? bh : bw, hh = vertical ? bw : bh;
+    var x0 = geo.cx - w / 2, y0 = geo.cy - hh / 2;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 10;
+    var wood = ctx.createLinearGradient(x0, y0, x0 + w, y0 + hh);
+    if (light) { wood.addColorStop(0, '#c98d4e'); wood.addColorStop(0.5, '#b0763a'); wood.addColorStop(1, '#96602c'); }
+    else { wood.addColorStop(0, '#b8763f'); wood.addColorStop(0.5, '#9a5e2e'); wood.addColorStop(1, '#7d4a22'); }
+    rr(ctx, x0, y0, w, hh, unit * 0.55); ctx.fillStyle = wood; ctx.fill();
+    ctx.restore();
+    ctx.save(); rr(ctx, x0, y0, w, hh, unit * 0.55); ctx.clip();
     ctx.strokeStyle = 'rgba(60,30,10,.18)'; ctx.lineWidth = 2;
-    for (let k = -10; k < 10; k++) { ctx.beginPath(); if (vertical) { ctx.moveTo(cx + k * unit * 0.35, cy - hh / 2); ctx.bezierCurveTo(cx + k * unit * 0.35 + 20, cy, cx + k * unit * 0.35 - 20, cy, cx + k * unit * 0.35, cy + hh / 2); } else { ctx.moveTo(cx - w / 2, cy + k * unit * 0.35); ctx.bezierCurveTo(cx, cy + k * unit * 0.35 + 20, cx, cy + k * unit * 0.35 - 20, cx + w / 2, cy + k * unit * 0.35); } ctx.stroke(); }
+    for (var k = -10; k < 10; k++) {
+      ctx.beginPath();
+      if (vertical) {
+        ctx.moveTo(geo.cx + k * unit * 0.35, y0);
+        ctx.bezierCurveTo(geo.cx + k * unit * 0.35 + 16, geo.cy, geo.cx + k * unit * 0.35 - 16, geo.cy, geo.cx + k * unit * 0.35, y0 + hh);
+      } else {
+        ctx.moveTo(x0, geo.cy + k * unit * 0.35);
+        ctx.bezierCurveTo(geo.cx, geo.cy + k * unit * 0.35 + 16, geo.cx, geo.cy + k * unit * 0.35 - 16, x0 + w, geo.cy + k * unit * 0.35);
+      }
+      ctx.stroke();
+    }
     ctx.restore();
 
-    const humanTurn = PP.state === 'playing' && !sowing && !done && (mode === 1 || turn === 1);
-    for (let i = 0; i < 14; i++) {
-      const p = pitPos(i), big = i === 6 || i === 13;
-      ctx.save();
-      const g = ctx.createRadialGradient(p.x, p.y - unit * 0.1, unit * 0.05, p.x, p.y, unit * 0.5);
-      g.addColorStop(0, '#3a2010'); g.addColorStop(1, '#5e3418');
+    var pits = displayPits(v);
+    var act = canAct();
+    for (var i = 0; i < 14; i++) {
+      var p = pitPos(i), big = i === 6 || i === 13;
+      var g = ctx.createRadialGradient(p.x, p.y - unit * 0.1, unit * 0.05, p.x, p.y, unit * 0.52);
+      g.addColorStop(0, '#2e1a0c'); g.addColorStop(1, '#5e3418');
       ctx.fillStyle = g;
-      if (big) { const ew = vertical ? unit * 1.15 : unit * 0.48, eh = vertical ? unit * 0.48 : unit * 1.15; PP.rr(p.x - ew, p.y - eh, ew * 2, eh * 2, unit * 0.45); ctx.fill(); PP.text(String(pits[i]), p.x, p.y + 2, unit * 0.75, 'rgba(255,231,194,.28)', 'center', 900); }
-      else { ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.42, 0, 7); ctx.fill(); }
-      if (humanTurn && side(turn, i) && pits[i]) { ctx.strokeStyle = 'rgba(255,209,102,.85)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.46, 0, 7); ctx.stroke(); }
-      ctx.restore();
-    }
-    for (const s of seeds) {
-      ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1.5;
-      const r = Math.max(4, unit * 0.085);
-      const g = ctx.createRadialGradient(s.x - r * 0.3, s.y - r * 0.4, r * 0.1, s.x, s.y, r);
-      g.addColorStop(0, '#fff'); g.addColorStop(0.35, s.col); g.addColorStop(1, s.col);
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, 7); ctx.fill(); ctx.restore();
-    }
-    // numeri delle buche piccole: fuori dalla buca, dal lato di chi la possiede
-    for (let i = 0; i < 14; i++) {
-      if (i === 6 || i === 13) continue;
-      const p = pitPos(i), mine = i < 6 ? 1 : -1;
-      const tx = vertical ? p.x - mine * unit * 0.62 : p.x, ty = vertical ? p.y : p.y + mine * unit * 0.62;
-      PP.text(String(pits[i]), tx, ty, Math.max(13, unit * 0.26), '#ffe7c2', 'center', 800);
-    }
-    PP.drawFx();
-    if (PP.state !== 'menu') {
-      const name = p => (mode === 0 ? (p === 1 ? 'You' : 'Computer') : `Player ${p}`);
-      PP.text(done ? 'Game over' : mode === 0 && turn === 2 ? 'Computer is thinking…' : `${mode === 0 ? 'Your' : `${name(turn)}'s`} turn`, 16, 30, 17, '#fff', 'left', 800);
-      PP.text(`${name(1)} ${pits[6]} · ${name(2)} ${pits[13]}`, 16, 52, 12, 'rgba(255,255,255,.7)', 'left', 600);
-      if (msgT > 0) { ctx.globalAlpha = Math.min(1, msgT * 2); PP.text(msg, cx, cy, Math.max(20, unit * 0.4), '#ffd166', 'center', 900); ctx.globalAlpha = 1; }
-    }
-  }
-
-  function pointerDown(p) {
-    if (sowing || done || (mode === 0 && turn === 2)) return;
-    for (let i = 0; i < 14; i++) {
-      if (i === 6 || i === 13) continue;
-      const q = pitPos(i);
-      if (Math.hypot(p.x - q.x, p.y - q.y) < geo.unit * 0.55) {
-        if (side(turn, i) && pits[i]) play(i); else sfx.tone(170, 0.08, 'square', 0.06);
-        return;
+      if (big) {
+        var ew = vertical ? unit * 1.15 : unit * 0.48, eh = vertical ? unit * 0.48 : unit * 1.15;
+        rr(ctx, p.x - ew, p.y - eh, ew * 2, eh * 2, unit * 0.45); ctx.fill();
+        ctx.strokeStyle = i === 6 ? 'rgba(228,87,46,.85)' : 'rgba(31,158,143,.85)';
+        ctx.lineWidth = 3; ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.42, 0, 7); ctx.fill();
+      }
+      if (act && sideOf(v.turn, i) && pits[i] > 0) {
+        ctx.strokeStyle = 'rgba(255,209,102,.9)'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.46, 0, 7); ctx.stroke();
+      }
+      if (i === hintPit) {
+        ctx.strokeStyle = '#7ee08a'; ctx.lineWidth = 3.5; ctx.setLineDash([7, 5]);
+        ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.5, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      }
+      if (!anim && v.last && v.last.kind === 'move' && v.last.last === i && !v.over) {
+        ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 2.5; ctx.setLineDash([4, 5]);
+        ctx.beginPath(); ctx.arc(p.x, p.y, unit * (big ? 0.52 : 0.5), 0, 7); ctx.stroke(); ctx.setLineDash([]);
       }
     }
-  }
-  function keyDown(code) {
-    const n = parseInt(code.replace('Digit', ''), 10);
-    if (n >= 1 && n <= 6 && !(mode === 0 && turn === 2)) play(turn === 1 ? n - 1 : 13 - n);
+    /* seeds */
+    var r = Math.max(3.5, unit * 0.085);
+    function drawSeed(x, y, col) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1.5;
+      var g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.4, r * 0.1, x, y, r);
+      g.addColorStop(0, '#fff'); g.addColorStop(0.35, col); g.addColorStop(1, col);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+    for (var pi = 0; pi < 14; pi++) {
+      var pp = pitPos(pi), big2 = pi === 6 || pi === 13;
+      for (var s = 0; s < pits[pi]; s++) {
+        var o = seedOffset(pi, s, big2);
+        drawSeed(pp.x + o.x * unit * 0.42, pp.y + o.y * unit * 0.42,
+                 SEED_COLS[(pi * 7 + s * 3) % 6]);
+      }
+    }
+    /* seeds still in hand hover over the current pit */
+    if (anim && anim.step < anim.path.length) {
+      var cur = anim.step === 0 ? anim.from : anim.path[anim.step - 1];
+      var cp = pitPos(cur), left = anim.path.length - anim.step;
+      for (var hnd = 0; hnd < left; hnd++) {
+        var hx = cp.x + ((hnd % 3) - 1) * r * 1.7;
+        var hy = cp.y - unit * 0.55 - Math.floor(hnd / 3) * r * 1.7;
+        if (vertical) { hx = cp.x - unit * 0.55 - Math.floor(hnd / 3) * r * 1.7; hy = cp.y + ((hnd % 3) - 1) * r * 1.7; }
+        drawSeed(hx, hy, SEED_COLS[(anim.from * 7 + hnd * 3) % 6]);
+      }
+    }
+    /* counts */
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (var ci = 0; ci < 14; ci++) {
+      var cp2 = pitPos(ci);
+      if (ci === 6 || ci === 13) {
+        ctx.font = '900 ' + Math.round(unit * 0.62) + 'px system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(255,231,194,.30)';
+        ctx.fillText(String(pits[ci]), cp2.x, cp2.y + 2);
+      } else {
+        var mine = ci < 6 ? 1 : -1;
+        var tx = vertical ? cp2.x - mine * unit * 0.64 : cp2.x;
+        var ty = vertical ? cp2.y : cp2.y + mine * unit * 0.64;
+        ctx.font = '800 ' + Math.round(Math.max(12, unit * 0.27)) + 'px system-ui, sans-serif';
+        ctx.fillStyle = '#ffe7c2';
+        ctx.fillText(String(pits[ci]), tx, ty);
+      }
+    }
+    /* side marks */
+    ctx.font = '900 ' + Math.round(Math.max(13, unit * 0.3)) + 'px system-ui, sans-serif';
+    var m1 = pitPos(6), m2 = pitPos(13);
+    ctx.fillStyle = '#ffb59d';
+    ctx.fillText(MARKS[1], vertical ? m1.x + unit * 0.78 : m1.x, vertical ? m1.y : m1.y - unit * 0.82);
+    ctx.fillStyle = '#9fe8dc';
+    ctx.fillText(MARKS[2], vertical ? m2.x - unit * 0.78 : m2.x, vertical ? m2.y : m2.y + unit * 0.82);
   }
 
-  function demo(n) {
-    const sets = { 1: [5, 0, 6, 6, 5, 5, 2, 5, 5, 4, 0, 6, 5, 0], 2: [2, 7, 0, 3, 1, 4, 14, 0, 3, 5, 1, 2, 4, 6], 3: [4, 4, 4, 4, 4, 4, 0, 4, 4, 4, 4, 4, 4, 0] }[n];
-    pits = sets.slice(); seeds = [];
-    for (let i = 0; i < 14; i++) for (let k = 0; k < pits[i]; k++) seeds.push({ pit: i, col: SEED_COLS[(i * 7 + k * 3) % 6], x: 0, y: 0 });
-    placeSeeds();
-    for (const s of seeds) { const p = pitPos(s.pit); s.x = p.x + s.ox * pitR(s.pit); s.y = p.y + s.oy * pitR(s.pit); }
-    turn = 1; done = false; sowing = null;
-    if (n === 2) { msg = 'Capture! +6'; msgT = 99; const pp = pitPos(6); PP.burst(pp.x, pp.y, ['#ffd166', '#fff'], 20, 120, 3, 2, 0); }
-    if (n === 1) { msg = 'Extra turn!'; msgT = 99; }
-    PP.game.update = (dt) => { for (const s of seeds) { const p = pitPos(s.pit), r = pitR(s.pit); s.x = p.x + s.ox * r; s.y = p.y + s.oy * r; } };
+  /* ---------- render ---------- */
+  function render() {
+    var v = view(); if (!v) return;
+    var n = names();
+    hudTurn.textContent = v.over ? 'Game over'
+      : MARKS[v.turn] + ' ' + (isYou(v.turn) ? 'Your turn' : n[v.turn] + ' to move');
+    hudScore.textContent = MARKS[1] + ' ' + n[1] + ' ' + v.pits[6] + ' · ' + MARKS[2] + ' ' + n[2] + ' ' + v.pits[13];
+    if (!panelOpen) resultEl.textContent = lastText(v);
+    hintEl.textContent = hintPit >= 0 ? hintEl.textContent : hintText();
+    /* numbered pit buttons for the human side, left to right on screen */
+    var seat = humanTurnSeat();
+    var order = seat === 1 ? [0, 1, 2, 3, 4, 5] : [12, 11, 10, 9, 8, 7];
+    pitBtnsEl.innerHTML = '';
+    order.forEach(function (pit, idx) {
+      var btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'pit-btn';
+      btn.dataset.pit = String(pit);
+      btn.style.background = seat === 1 ? '#c94f26' : '#177e70';
+      btn.innerHTML = (idx + 1) + '<small>' + v.pits[pit] + ' seeds</small>';
+      btn.setAttribute('aria-label', 'Pit ' + (idx + 1) + ', ' + v.pits[pit] + ' seeds');
+      if (canAct() && v.turn === seat && v.pits[pit] > 0) btn.classList.add('can');
+      if (pit === hintPit) btn.classList.add('hinted');
+      btn.addEventListener('click', function (e) { e.currentTarget.blur(); humanPit(pit); });
+      pitBtnsEl.appendChild(btn);
+    });
+    hintBtn.disabled = !canAct();
+    drawBoard();
   }
 
-  function icon(c, S) {
-    c.fillStyle = '#3a2414'; c.fillRect(0, 0, S, S);
-    const g = c.createLinearGradient(0, S * 0.3, 0, S * 0.7); g.addColorStop(0, '#b8763f'); g.addColorStop(1, '#7d4a22');
-    c.fillStyle = g; c.beginPath(); c.roundRect(S * 0.16, S * 0.3, S * 0.68, S * 0.4, S * 0.1); c.fill();
-    const holes = [[0.33, 0.42], [0.5, 0.42], [0.67, 0.42], [0.33, 0.58], [0.5, 0.58], [0.67, 0.58]];
-    holes.forEach(([x, y], i) => {
-      c.fillStyle = '#3a2010'; c.beginPath(); c.arc(x * S, y * S, S * 0.065, 0, 7); c.fill();
-      for (let k = 0; k < 3; k++) { c.fillStyle = SEED_COLS[(i + k) % 6]; c.beginPath(); c.arc(x * S + Math.cos(k * 2.1) * S * 0.022, y * S + Math.sin(k * 2.1) * S * 0.022, S * 0.018, 0, 7); c.fill(); }
+  /* ---------- human input ---------- */
+  function explainPit(pit) {
+    var v = view();
+    if (!v || v.over) return 'The game is over.';
+    if (anim || v.phase !== 'choose') return 'Wait for the seeds to settle.';
+    if (mode === 'cpu' && v.turn === 2) return 'The computer is thinking…';
+    if (mode === 'online' && v.turn !== mySeat) return 'It is your rival\u2019s turn.';
+    if (pit === 6 || pit === 13) return 'That is a store — sow from a small pit.';
+    if (!sideOf(v.turn, pit)) return 'That pit belongs to ' + names()[3 - v.turn] + '.';
+    if (!v.pits[pit]) return 'That pit is empty.';
+    return 'You cannot sow that pit now.';
+  }
+  function humanPit(pit) {
+    var v = view(); if (!v || !playing || panelOpen) return;
+    if (!canAct() || !sideOf(v.turn, pit) || !v.pits[pit]) {
+      resultEl.textContent = explainPit(pit); sBad(); return;
+    }
+    sendMove(pit);
+  }
+  function sendMove(pit) {
+    if (mode === 'online' && mySeat !== hostSeat) {
+      localLock = true; render();
+      var m = { k: 'move', pit: pit };
+      if (!room.sendDirect(m, { reliable: true })) room.send('move', m);
+      return;
+    }
+    doMove(view().turn, pit);
+  }
+  function showHint() {
+    var v = view();
+    if (!canAct()) { resultEl.textContent = explainPit(humanTurnSeat() === 1 ? 0 : 12); sBad(); return; }
+    var best = bestPit(v.pits, v.turn);
+    if (!best) return;
+    hintPit = best.pit;
+    var seat = humanTurnSeat();
+    var num = seat === 1 ? best.pit + 1 : 13 - best.pit;
+    var why = best.rec.capture ? 'captures ' + best.rec.capture.gain + ' seeds'
+      : best.rec.extra ? 'lands in your store — extra turn'
+      : 'the strongest sow by search';
+    hintEl.textContent = '★ Pit ' + num + ': ' + why + '.';
+    sClick(); render();
+    hintEl.textContent = '★ Pit ' + num + ': ' + why + '.';
+  }
+  hintBtn.addEventListener('click', function (e) { e.currentTarget.blur(); showHint(); });
+  boardEl.addEventListener('pointerdown', function (e) {
+    var v = view(); if (!v || !playing || panelOpen) return;
+    if (!layout()) return;
+    var rect = boardEl.getBoundingClientRect();
+    var x = e.clientX - rect.left, y = e.clientY - rect.top;
+    var best = -1, bd = geo.unit * 0.58;
+    for (var i = 0; i < 14; i++) {
+      var p = pitPos(i), d = Math.hypot(p.x - x, p.y - y);
+      if (d < bd) { bd = d; best = i; }
+    }
+    if (best >= 0) humanPit(best);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+      if (panelOpen && paused) { hidePanel(); e.preventDefault(); return; }
+      if (playing && !panelOpen) { pauseGame(); e.preventDefault(); }
+      return;
+    }
+    if (e.key === 'm' || e.key === 'M') { toggleSound(); return; }
+    if (!playing || panelOpen) return;
+    if (e.key === 'h' || e.key === 'H') { showHint(); return; }
+    if (/^[1-6]$/.test(e.key)) {
+      var v = view(); if (!v) return;
+      var seat = humanTurnSeat(), num = +e.key;
+      humanPit(seat === 1 ? num - 1 : 13 - num);
+    }
+  });
+
+  /* ---------- panels ---------- */
+  var primaryFn = null, secondaryFn = null;
+  function showPanel(eyebrow, title, text, primary, pf, secondary, sf) {
+    $('ov-title').textContent = eyebrow;
+    $('ov-name').textContent = title;
+    $('ov-text').textContent = text;
+    var p = $('ov-primary'), s = $('ov-secondary');
+    p.textContent = primary; s.textContent = secondary;
+    primaryFn = pf; secondaryFn = sf;
+    overlayEl.classList.remove('hidden'); panelOpen = true;
+    p.focus();
+  }
+  function hidePanel() { overlayEl.classList.add('hidden'); panelOpen = false; paused = false; }
+  $('ov-primary').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); if (primaryFn) primaryFn(); });
+  $('ov-secondary').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); if (secondaryFn) secondaryFn(); });
+
+  function gameOverPanel() {
+    var v = view();
+    if (!v || !v.over || panelOpen) return;
+    var n = names();
+    var lines = MARKS[1] + ' ' + n[1] + ' ' + v.pits[6] + ' seeds\n' +
+                MARKS[2] + ' ' + n[2] + ' ' + v.pits[13] + ' seeds';
+    if (mode === 'cpu') {
+      var st = store('stats-' + level) || { w: 0, l: 0 };
+      lines += '\n' + LEVELS[level] + ': ' + st.w + ' wins · ' + st.l + ' losses';
+    }
+    if (mode === 'online') lines += '\nPlay again if your rival agrees too — you swap sides.';
+    var title = v.winner === 3 ? 'Draw!'
+      : mode === 'duo' ? n[v.winner] + ' wins!'
+      : isYou(v.winner) ? 'You win!' : n[v.winner] + ' wins';
+    showPanel('Game over', title, lines,
+      'Play again', function () {
+        hidePanel();
+        if (mode === 'online') requestRematch();
+        else startLocal(mode);
+      },
+      'Main menu', openMenu);
+  }
+
+  /* ---------- online: host arbitrates moves (turn-based) ---------- */
+  function snapshot() {
+    return {
+      seq: ++stateSeq, hostSeat: hostSeat, seedsPer: seedsPer,
+      pits: S.pits, turn: S.turn, phase: S.phase, last: S.last,
+      over: S.over, winner: S.winner,
+      anim: anim ? { id: anim.id, pre: anim.pre, from: anim.from, path: anim.path,
+                     capture: anim.capture, mover: anim.mover, extra: anim.extra } : null
+    };
+  }
+  function broadcast() { if (room) room.replaceState(snapshot()); }
+  function hostReceive(m) {
+    if (!room || !room.isHost || !S) return;
+    var guestSeat = 3 - hostSeat;
+    if (m.k === 'move') {
+      if (S.turn === guestSeat) doMove(guestSeat, m.pit);  // validates turn and pit
+    } else if (m.k === 'again') { againPeer = true; checkRematch(); }
+  }
+  function applySnapshot(snap) {
+    if (!snap || snap.seq <= appliedSeq) return;
+    if (room && room.isHost) { appliedSeq = snap.seq; return; }
+    var wasOver = G && G.over;
+    appliedSeq = snap.seq; G = snap; localLock = false;
+    hostSeat = snap.hostSeat; mySeat = 3 - hostSeat; seedsPer = snap.seedsPer;
+    if (snap.anim && (!anim || anim.id !== snap.anim.id)) {
+      anim = { id: snap.anim.id, pre: snap.anim.pre, from: snap.anim.from,
+               path: snap.anim.path, capture: snap.anim.capture,
+               mover: snap.anim.mover, extra: snap.anim.extra, t: 0, step: 0, sounded: 0 };
+      sPick();
+    }
+    if (!snap.anim && snap.phase !== 'sowing') anim = null;
+    if (snap.last && snap.last.kind === 'move' && snap.phase !== 'sowing') {
+      if (snap.last.capture) sCapture();
+      else if (snap.last.extra && !snap.over) sExtra();
+    }
+    if (!snap.over && panelOpen) hidePanel();   // rematch started
+    if (!snap.over) { againMe = false; againPeer = false; }
+    render();
+    if (snap.over && !wasOver) {
+      if (snap.winner === 3 || isYou(snap.winner)) sWin(); else sLose();
+      after(reduced ? 0.3 : 1.1, gameOverPanel);
+    }
+  }
+  function requestRematch() {
+    againMe = true;
+    if (room) { if (!room.sendDirect({ k: 'again' }, { reliable: true })) room.send('again', { k: 'again' }); }
+    showPanel('Game over', 'Rematch?', 'Waiting for your rival to accept the rematch…',
+      'Waiting…', function () {}, 'Leave game', openMenu);
+    checkRematch();
+  }
+  function checkRematch() {
+    if (!room || !room.isHost || !againMe || !againPeer) return;
+    againMe = false; againPeer = false;
+    hidePanel(); counted = false; timers = [];
+    hostSeat = 3 - hostSeat;               // swap sides for the rematch
+    mySeat = hostSeat;
+    resetGame();                           // Coral (now the guest) starts
+    broadcast(); render(); advance();
+  }
+  function startOnline(r) {
+    room = r; mode = 'online'; hostSeat = 1;
+    mySeat = r.isHost ? 1 : 2;
+    playing = true; paused = false; counted = false;
+    localLock = false; againMe = false; againPeer = false; timers = [];
+    stateSeq = 0; appliedSeq = 0; G = null; anim = null; waitingShown = false;
+    lastPeerSeen = performance.now(); lastPeerBeat = 0; beatTimer = 0;
+    store('played', (store('played') || 0) + 1);
+    startEl.classList.add('hidden');
+    stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    hidePanel();
+    if (r.isHost) {
+      resetGame();
+      broadcast(); render(); advance();
+    } else {
+      resultEl.textContent = 'Setting up the board…';
+    }
+    r.on('state', function (s) { lastPeerSeen = performance.now(); if (s) applySnapshot(s); });
+    function onMsg(m) {
+      if (!m || m.mine) return;
+      lastPeerSeen = performance.now();
+      var d = m.d || m;
+      if (!d.k && m.type) d = { k: m.type, pit: d.pit };
+      hostReceive(d);
+    }
+    r.on('event', onMsg);
+    r.on('direct-message', onMsg);
+    r.on('players-data', function (all) {
+      Object.keys(all || {}).forEach(function (uid) {
+        if (uid !== r.uid && all[uid] && all[uid].t && all[uid].t !== lastPeerBeat) {
+          lastPeerBeat = all[uid].t; lastPeerSeen = performance.now();
+        }
+      });
+    });
+    r.on('player-left', function () { leftAlone('Your rival left the game.'); });
+    r.on('closed', function (ev) { if (ev && ev.reason !== 'left') leftAlone('The game was closed.'); });
+  }
+  function leftAlone(text) {
+    if (!playing || mode !== 'online') return;
+    showPanel('Online', 'Game over', text, 'Main menu', openMenu, 'Main menu', openMenu);
+  }
+  function leaveOnline() {
+    if (room) { var r = room; room = null; try { r.leave(); } catch (e) {} }
+  }
+
+  /* ---------- screens ---------- */
+  function showStage() {
+    startEl.classList.add('hidden');
+    stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    hidePanel();
+  }
+  function startLocal(m) {
+    leaveOnline();
+    mode = m; playing = true; paused = false; counted = false; timers = [];
+    hostSeat = 1; mySeat = 1;
+    store('mode', m === 'cpu' ? 0 : 1);
+    store('played', (store('played') || 0) + 1);
+    showStage();
+    resetGame();
+    saveContinue();
+    render(); advance();
+  }
+  function continueGame() {
+    var sv = store('save');
+    if (!sv || !sv.pits) return;
+    leaveOnline();
+    mode = sv.mode === 'duo' ? 'duo' : 'cpu';
+    level = clamp(sv.level || 0, 0, 2);
+    seedsPer = clamp(sv.seedsPer || 4, 3, 6);
+    playing = true; paused = false; counted = false; timers = [];
+    hostSeat = 1; mySeat = 1;
+    showStage();
+    S = { pits: sv.pits.slice(), turn: sv.turn === 2 ? 2 : 1, phase: 'choose',
+          last: { kind: 'start' }, over: false, winner: 0 };
+    anim = null; hintPit = -1;
+    syncSegs();
+    render(); advance();
+  }
+  function openMenu() {
+    leaveOnline();
+    playing = false; paused = false; timers = []; anim = null;
+    hidePanel();
+    stageEl.classList.add('hidden'); hudEl.classList.add('hidden');
+    startEl.classList.remove('hidden');
+    updateRecord(); syncContinue();
+  }
+  function pauseGame() {
+    if (!playing || panelOpen) return;
+    var v = view(); if (!v || v.over) return;
+    if (mode === 'online') {
+      showPanel('Paused', 'Mancala', 'Online games keep going — the board can still play.',
+        'Resume', hidePanel, 'Leave game', openMenu);
+    } else {
+      paused = true;
+      showPanel('Paused', 'Mancala', hudScore.textContent + '.',
+        'Resume', hidePanel, 'Main menu', openMenu);
+    }
+  }
+  function updateRecord() {
+    var st = store('stats-' + level) || { w: 0, l: 0 };
+    var played = store('played') || 0;
+    recordEl.textContent = played
+      ? LEVELS[level] + ': ' + st.w + ' wins · ' + st.l + ' losses · games started: ' + played : '';
+  }
+  function syncContinue() {
+    var sv = store('save');
+    var btn = $('btn-continue');
+    if (sv && sv.pits) {
+      btn.classList.remove('hidden');
+      btn.textContent = 'Continue ' + (sv.mode === 'duo' ? '2-player' : LEVELS[clamp(sv.level || 0, 0, 2)]) +
+        ' game · ' + sv.pits[6] + ' – ' + sv.pits[13];
+    } else btn.classList.add('hidden');
+  }
+  function segGroup(selector, attr, current, apply) {
+    document.querySelectorAll(selector).forEach(function (b) {
+      var val = +b.dataset[attr];
+      b.setAttribute('aria-pressed', String(val === current));
+      b.classList.toggle('on', val === current);
+      b.addEventListener('click', function () {
+        apply(val); sClick();
+        document.querySelectorAll(selector).forEach(function (x) {
+          var xv = +x.dataset[attr];
+          x.classList.toggle('on', xv === val);
+          x.setAttribute('aria-pressed', String(xv === val));
+        });
+        b.blur();
+      });
     });
   }
-
-  const realUpdate = update;
-  PP.run({
-    id: GAME_ID,
-    title: 'Mancala',
-    intro: 'Sow seeds around the board and collect the most in your store.\nLand in your store for an extra turn; land in an empty pit to capture.',
-    choices: () => [
-      { label: 'Opponent', options: MODES, value: mode, onChange: i => { mode = i; store.set('mode', i); PP.showMain(); } },
-      ...(mode === 0 ? [{ label: 'Difficulty', options: LEVELS, value: level, onChange: i => { level = i; store.set('level', i); PP.showMain(); } }] : []),
-      { label: 'Seeds per pit', options: ['3', '4', '5', '6'], value: seedsPer - 3, onChange: i => { seedsPer = i + 3; store.set('seeds', seedsPer); } },
-    ],
-    bestText: () => { if (mode) return ''; const st = store.get(`stats-${level}`, { w: 0, l: 0 }); return `${LEVELS[level]}: ${st.w} wins · ${st.l} losses`; },
-    pauseText: () => `${pits[6]} – ${pits[13]}`,
-    init() { mode = store.get('mode', 0); level = store.get('level', 1); seedsPer = store.get('seeds', 4); start(); },
-    start() { PP.game.update = realUpdate; PP.game.overDelay = 650; start(); },
-    update, draw, pointerDown, keyDown, demo, icon,
-    resize: layout,
+  function syncSegs() {
+    document.querySelectorAll('.seg-btn.lvl').forEach(function (b) {
+      b.classList.toggle('on', +b.dataset.level === level);
+      b.setAttribute('aria-pressed', String(+b.dataset.level === level));
+    });
+    document.querySelectorAll('.seg-btn.sed').forEach(function (b) {
+      b.classList.toggle('on', +b.dataset.seeds === seedsPer);
+      b.setAttribute('aria-pressed', String(+b.dataset.seeds === seedsPer));
+    });
+  }
+  segGroup('.seg-btn.lvl', 'level', level, function (v) { level = v; store('level', v); updateRecord(); });
+  segGroup('.seg-btn.sed', 'seeds', seedsPer, function (v) { seedsPer = v; store('seeds', v); syncSegs(); });
+  $('btn-cpu').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('cpu'); });
+  $('btn-duo').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('duo'); });
+  $('btn-continue').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); continueGame(); });
+  $('btn-online').addEventListener('click', function (e) {
+    e.currentTarget.blur(); sClick();
+    if (!window.PewPlayLobby) return;
+    window.PewPlayLobby.open({ game: GAME_ID, max: 2, title: 'Play online', gameTitle: 'Mancala', onReady: startOnline, onCancel: openMenu });
   });
+  $('btn-pause').addEventListener('click', function (e) { e.currentTarget.blur(); pauseGame(); });
+  var soundBtn = $('btn-sound');
+  function syncSound() {
+    soundBtn.setAttribute('aria-pressed', String(!muted));
+    soundBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
+  }
+  function toggleSound() {
+    muted = !muted; store('muted', muted); syncSound();
+    if (!muted) sClick();
+  }
+  soundBtn.addEventListener('click', function (e) { e.currentTarget.blur(); toggleSound(); });
+  syncSound(); updateRecord(); syncContinue();
+  window.addEventListener('resize', function () { if (playing) render(); });
+  document.addEventListener('pewplay-theme', function () { if (playing) render(); });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      hiddenSince = performance.now();
+      if (playing && mode !== 'online' && !panelOpen) pauseGame();
+    } else hiddenSince = 0;
+  });
+  window.addEventListener('pagehide', leaveOnline);
+
+  /* demo positions for screenshots, as in the original (?demo=1..3) */
+  function demo(n) {
+    mode = 'cpu'; playing = true; paused = false; timers = [];
+    showStage();
+    var sets = { 1: [5, 0, 6, 6, 5, 5, 2, 5, 5, 4, 0, 6, 5, 0],
+                 2: [2, 7, 0, 3, 1, 4, 14, 0, 3, 5, 1, 2, 4, 6],
+                 3: [4, 4, 4, 4, 4, 4, 0, 4, 4, 4, 4, 4, 4, 0] };
+    S = { pits: sets[n].slice(), turn: 1, phase: 'choose', over: false, winner: 0,
+          last: n === 1 ? { kind: 'move', mover: 1, from: 5, last: 6, extra: true, capture: 0 }
+              : n === 2 ? { kind: 'move', mover: 1, from: 1, last: 2, extra: false, capture: 6 }
+              : { kind: 'start' } };
+    anim = null; hintPit = -1;
+    render();
+  }
+
+  /* ---------- main loop: timers, sowing animation, heartbeat ---------- */
+  var last = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.1, (now - last) / 1000); last = now;
+    if (playing && (!paused || mode === 'online')) {
+      for (var i = timers.length - 1; i >= 0; i--) {
+        timers[i].t -= dt;
+        if (timers[i].t <= 0) { var fn = timers[i].fn; timers.splice(i, 1); fn(); }
+      }
+      if (anim) {
+        anim.t += dt;
+        var iv = reduced ? 0.04 : 0.16;
+        var step = Math.min(anim.path.length, Math.floor(anim.t / iv));
+        if (step !== anim.step) {
+          anim.step = step;
+          sDrop(anim.path.length - step);
+          render();
+        }
+        if (anim.t >= animDuration(anim)) {
+          var doneAnim = anim; anim = null;
+          if (mode === 'online' && mySeat !== hostSeat) {
+            if (doneAnim.capture) sCapture();
+            else if (doneAnim.extra) sExtra();
+            render();
+          } else {
+            if (doneAnim.capture) sCapture();
+            else if (doneAnim.extra && S && !S.over) sExtra();
+            resolveAfterAnim();
+          }
+        } else drawBoard();
+      }
+    }
+    if (mode === 'online' && room && playing) {
+      beatTimer -= dt;
+      if (beatTimer <= 0) { beatTimer = 2; try { room.setMine({ t: Date.now() }); } catch (e) {} }
+      var vv = view();
+      var silent = (now - lastPeerSeen) / 1000;
+      if (silent > 30 && vv && !vv.over) { leftAlone('Your rival lost the connection or closed the game.'); lastPeerSeen = now; }
+      else if (silent > 9 && !panelOpen && vv && !vv.over && !waitingShown) {
+        waitingShown = true;
+        showPanel('Online', 'Waiting…', 'Waiting for your rival…', 'Keep waiting', hidePanel, 'Leave game', openMenu);
+      }
+      if (silent <= 9) waitingShown = false;
+      if (hiddenSince && now - hiddenSince > 15000) openMenu();
+    }
+  }
+  resetGame();
+  playing = false;
+  var demoN = /[?&]demo=([1-3])/.exec(location.search);
+  if (demoN) demo(+demoN[1]);
+  requestAnimationFrame(frame);
 })();
