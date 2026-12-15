@@ -1,34 +1,144 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
+  <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2b1b12">
   <title>Mancala</title>
+  <script src="ui/pewplay-theme.js"></script>
+  <link rel="stylesheet" href="ui/pewplay-ui.css">
   <link rel="stylesheet" href="style.css">
-  <style>:root { --bg: #2b1b12; --accent: #e9a23b; }</style>
 </head>
 <body>
-  <main id="game-container">
-    <canvas id="game" aria-label="Mancala game area"></canvas>
+  <!-- Original PewPlay marks: the wooden board, pits and seeds as SVG. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-board" viewBox="0 0 100 100">
+        <rect x="2" y="18" width="96" height="64" rx="16" fill="#9a5e2e"/>
+        <rect x="2" y="18" width="96" height="64" rx="16" fill="none" stroke="#6e3f1a" stroke-width="3"/>
+        <ellipse cx="14" cy="50" rx="7" ry="24" fill="#3a2010"/>
+        <ellipse cx="86" cy="50" rx="7" ry="24" fill="#3a2010"/>
+        <g fill="#3a2010">
+          <circle cx="32" cy="38" r="8"/><circle cx="50" cy="38" r="8"/><circle cx="68" cy="38" r="8"/>
+          <circle cx="32" cy="62" r="8"/><circle cx="50" cy="62" r="8"/><circle cx="68" cy="62" r="8"/>
+        </g>
+        <g>
+          <circle cx="29" cy="35" r="3" fill="#e94f4f"/><circle cx="35" cy="41" r="3" fill="#f2c14e"/>
+          <circle cx="47" cy="41" r="3" fill="#3fb6e8"/><circle cx="53" cy="35" r="3" fill="#6fd06b"/>
+          <circle cx="65" cy="35" r="3" fill="#b57bef"/><circle cx="71" cy="41" r="3" fill="#ff8f3f"/>
+          <circle cx="29" cy="65" r="3" fill="#3fb6e8"/><circle cx="35" cy="59" r="3" fill="#e94f4f"/>
+          <circle cx="50" cy="62" r="3.4" fill="#f2c14e"/>
+          <circle cx="65" cy="65" r="3" fill="#6fd06b"/><circle cx="71" cy="59" r="3" fill="#3fb6e8"/>
+          <circle cx="14" cy="42" r="3" fill="#f2c14e"/><circle cx="14" cy="54" r="3" fill="#e94f4f"/>
+          <circle cx="86" cy="46" r="3" fill="#3fb6e8"/><circle cx="86" cy="58" r="3" fill="#6fd06b"/>
+        </g>
+      </symbol>
+    </defs>
+  </svg>
 
-    <div class="topbar">
-      <button id="pause-btn" class="icon-btn" type="button" aria-label="Pause"></button>
-      <button id="mute-btn" class="icon-btn" type="button" aria-label="Mute"></button>
+  <main id="app">
+    <div id="hud" class="hidden" aria-live="polite">
+      <span id="hud-turn" class="chip turn"></span>
+      <span id="hud-score" class="chip"></span>
     </div>
 
-    <!-- Menu / pausa / fine partita -->
-    <div id="overlay" class="overlay">
-      <div class="overlay-content">
-        <h1 id="overlay-title"></h1>
-        <p id="overlay-text"></p>
-        <div id="overlay-choices"></div>
-        <div id="overlay-buttons"></div>
+    <section id="stage" class="hidden" aria-label="Mancala board">
+      <div id="board-wrap">
+        <canvas id="board" role="img" aria-label="Mancala board. Tap one of your pits, or its numbered button, to sow its seeds."></canvas>
+      </div>
+      <div id="side">
+        <p id="result" aria-live="polite"></p>
+        <div id="pit-btns" role="group" aria-label="Choose a pit to sow"></div>
+        <button id="btn-hint" class="pp-btn" type="button">Hint ★</button>
+        <p id="hint"></p>
+      </div>
+    </section>
+
+    <div class="topbar">
+      <button id="btn-pause" class="pp-iconbtn" type="button" aria-label="Pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>
+      </button>
+      <button id="btn-sound" class="pp-iconbtn" type="button" aria-label="Sound on" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <section id="start" class="pp-start" aria-labelledby="start-title">
+      <div class="pp-start-inner">
+        <header class="pp-start-head">
+          <svg class="pp-icon" viewBox="0 0 100 100" aria-hidden="true"><use href="#i-board"/></svg>
+          <div>
+            <h1 id="start-title" class="pp-start-title">Mancala</h1>
+            <p class="pp-start-lead">Sow seeds around the board, land in your store for an extra turn, and capture from empty pits.</p>
+          </div>
+        </header>
+        <div class="pp-modes">
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid slice" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#2b1b12"/><use href="#i-board" x="18" y="8" width="124" height="74"/><rect x="6" y="8" width="40" height="16" rx="8" fill="#1a0f08"/><text x="26" y="19.5" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" font-weight="800" fill="#ffd166">CPU</text></svg>
+            <h2 class="pp-mode-title">vs Computer</h2>
+            <p class="pp-mode-text">You are ● Coral at the bottom and move first.</p>
+            <div class="pp-seg" role="group" aria-label="Computer level">
+              <button class="seg-btn lvl" type="button" data-level="0">Easy</button>
+              <button class="seg-btn lvl" type="button" data-level="1">Medium</button>
+              <button class="seg-btn lvl" type="button" data-level="2">Hard</button>
+            </div>
+            <div class="pp-seg" role="group" aria-label="Seeds per pit">
+              <button class="seg-btn sed" type="button" data-seeds="3">3 seeds</button>
+              <button class="seg-btn sed" type="button" data-seeds="4">4</button>
+              <button class="seg-btn sed" type="button" data-seeds="5">5</button>
+              <button class="seg-btn sed" type="button" data-seeds="6">6</button>
+            </div>
+            <button id="btn-cpu" class="pp-btn primary" type="button">Play</button>
+          </article>
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid slice" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#2b1b12"/><use href="#i-board" x="18" y="8" width="124" height="74"/><circle cx="18" cy="76" r="9" fill="#e4572e"/><text x="18" y="80" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="800" fill="#fff">1</text><rect x="133" y="67" width="18" height="18" rx="4" fill="#1f9e8f"/><text x="142" y="80" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="800" fill="#fff">2</text></svg>
+            <h2 class="pp-mode-title">2 players</h2>
+            <p class="pp-mode-text">● Coral against ■ Teal on this device, taking turns.</p>
+            <div class="pp-seg" role="group" aria-label="Seeds per pit">
+              <button class="seg-btn sed" type="button" data-seeds="3">3 seeds</button>
+              <button class="seg-btn sed" type="button" data-seeds="4">4</button>
+              <button class="seg-btn sed" type="button" data-seeds="5">5</button>
+              <button class="seg-btn sed" type="button" data-seeds="6">6</button>
+            </div>
+            <button id="btn-duo" class="pp-btn primary" type="button">Play</button>
+          </article>
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid slice" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#2b1b12"/><use href="#i-board" x="18" y="14" width="124" height="74"/><path d="M64 14a22 22 0 0 1 32 0M70 20a13 13 0 0 1 20 0" fill="none" stroke="#ffd166" stroke-width="3" stroke-linecap="round"/></svg>
+            <h2 class="pp-mode-title">Online</h2>
+            <p class="pp-mode-text">Play a friend with a code, or a quick match. The host starts and arbitrates.</p>
+            <div class="pp-seg" role="group" aria-label="Seeds per pit">
+              <button class="seg-btn sed" type="button" data-seeds="3">3 seeds</button>
+              <button class="seg-btn sed" type="button" data-seeds="4">4</button>
+              <button class="seg-btn sed" type="button" data-seeds="5">5</button>
+              <button class="seg-btn sed" type="button" data-seeds="6">6</button>
+            </div>
+            <button id="btn-online" class="pp-btn primary" type="button">Play online</button>
+          </article>
+        </div>
+        <button id="btn-continue" class="pp-btn hidden" type="button">Continue game</button>
+        <p id="record" class="pp-start-foot"></p>
+      </div>
+    </section>
+
+    <div id="overlay" class="pp-overlay hidden">
+      <div class="pp-panel" role="dialog" aria-labelledby="ov-name">
+        <div class="pp-head">
+          <svg class="pp-icon" viewBox="0 0 100 100" aria-hidden="true"><use href="#i-board"/></svg>
+          <div id="ov-title" class="pp-eyebrow"></div>
+          <h1 id="ov-name" class="pp-title">Mancala</h1>
+        </div>
+        <p id="ov-text" class="pp-text"></p>
+        <div id="actions" class="pp-actions">
+          <button id="ov-primary" class="pp-btn primary" type="button">Resume</button>
+          <button id="ov-secondary" class="pp-btn" type="button">Main menu</button>
+        </div>
       </div>
     </div>
   </main>
 
-  <!-- Percorsi SEMPRE relativi: il gioco viene pubblicato in /<nome-repo>/play/ -->
-  <script src="kit.js"></script>
+  <script src="multiplayer/firebase-config.js"></script>
+  <script src="multiplayer/pewplay-mp.js"></script>
+  <script src="multiplayer/pewplay-lobby.js"></script>
   <script src="game.js"></script>
 </body>
 </html>
