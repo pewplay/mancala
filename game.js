@@ -6,6 +6,9 @@
    Computer levels and logic are the original ones (Easy/Medium/Hard =
    minimax depth 1/4/8 on the store difference, Easy plays at random half
    the time). Old save keys kept: mode, level, seeds, stats-<level>, muted.
+   Rifacimento: stuoia terracotta, modalità alto sinistra, magazzini
+   grandi alto centro, fullscreen rosso anche in menu (nascosto se
+   non supportato), ping mini basso sinistra solo online, niente chip.
    Turn-based multiplayer: no pewplay-net.js, no latency rule 4a, no
    lag-test. Online uses the common lobby; the host arbitrates every move
    (the guest sends only the pit it wants to sow) and broadcasts the public
@@ -144,7 +147,8 @@
 
   /* ---------- DOM ---------- */
   function $(id) { return document.getElementById(id); }
-  var startEl = $('start'), stageEl = $('stage'), hudEl = $('hud');
+  var startEl = $('start'), stageEl = $('stage'), hudEl = $('scoreboard');
+  var modeEl = $('hud-mode'), pingEl = $('ping'), pingMs = $('ping-ms'), btnFs = $('btn-fullscreen');
   var overlayEl = $('overlay'), resultEl = $('result'), hintEl = $('hint');
   var hudTurn = $('hud-turn'), hudScore = $('hud-score'), recordEl = $('record');
   var boardEl = $('board'), pitBtnsEl = $('pit-btns'), hintBtn = $('btn-hint');
@@ -378,6 +382,10 @@
       ctx.stroke();
     }
     ctx.restore();
+    rr(ctx, x0 + unit * 0.16, y0 + unit * 0.16, w - unit * 0.32, hh - unit * 0.32, unit * 0.42);
+    ctx.strokeStyle = 'rgba(255,231,194,.28)'; ctx.lineWidth = 2; ctx.stroke();
+    rr(ctx, x0, y0, w, hh, unit * 0.55);
+    ctx.strokeStyle = 'rgba(58,32,12,.55)'; ctx.lineWidth = 2.5; ctx.stroke();
 
     var pits = displayPits(v);
     var act = canAct();
@@ -393,6 +401,10 @@
         ctx.lineWidth = 3; ctx.stroke();
       } else {
         ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.42, 0, 7); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,231,194,.30)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.42, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+        ctx.strokeStyle = 'rgba(40,20,6,.5)';
+        ctx.beginPath(); ctx.arc(p.x, p.y, unit * 0.42, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
       }
       if (act && sideOf(v.turn, i) && pits[i] > 0) {
         ctx.strokeStyle = 'rgba(255,209,102,.9)'; ctx.lineWidth = 3;
@@ -469,6 +481,17 @@
     hudTurn.textContent = v.over ? 'Game over'
       : MARKS[v.turn] + ' ' + (isYou(v.turn) ? 'Your turn' : n[v.turn] + ' to move');
     hudScore.textContent = MARKS[1] + ' ' + n[1] + ' ' + v.pits[6] + ' · ' + MARKS[2] + ' ' + n[2] + ' ' + v.pits[13];
+    $('sb-name-1').textContent = MARKS[1] + ' ' + n[1];
+    $('sb-name-2').textContent = MARKS[2] + ' ' + n[2];
+    $('sb-store-1').textContent = v.pits[6];
+    $('sb-store-2').textContent = v.pits[13];
+    $('sb-side-1').classList.toggle('turn', !v.over && v.turn === 1);
+    $('sb-side-2').classList.toggle('turn', !v.over && v.turn === 2);
+    $('hud-mode-name').textContent = mode === 'cpu' ? 'vs Computer' : mode === 'duo' ? '2 players' : 'Online';
+    $('hud-mode-sub').textContent = (mode === 'cpu' ? LEVELS[level] + ' · ' : mode === 'online'
+      ? 'You are ' + colorName(mySeat) + ' ' + MARKS[mySeat] + ' · ' : '')
+      + seedsPer + ' seeds per pit';
+    updatePing();
     if (!panelOpen) resultEl.textContent = lastText(v);
     hintEl.textContent = hintPit >= 0 ? hintEl.textContent : hintText();
     /* numbered pit buttons for the human side, left to right on screen */
@@ -548,6 +571,7 @@
     if (best >= 0) humanPit(best);
   });
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && fsElement()) return; // Esc leaves fullscreen, no pause
     if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
       if (panelOpen && paused) { hidePanel(); e.preventDefault(); return; }
       if (playing && !panelOpen) { pauseGame(); e.preventDefault(); }
@@ -602,6 +626,28 @@
       'Main menu', openMenu);
   }
 
+  /* ---------- mini ping (online only) ---------- */
+  var pingRtt = null, pingTimer = null;
+  function updatePing() {
+    var show = playing && mode === 'online' && pingRtt != null;
+    pingEl.classList.toggle('hidden', !show);
+    if (show) {
+      var ms = Math.round(pingRtt);
+      pingMs.textContent = ms + ' ms';
+      pingEl.className = ms <= 150 ? '' : ms <= 400 ? 'warn' : 'bad';
+    }
+  }
+  function pingSend(m) { if (room && !room.sendDirect(m, { reliable: true })) room.send(m.k, m); }
+  function pingProbe() { pingSend({ k: 'ping', t: performance.now() }); }
+  function pingReceive(m) {
+    if (m.k === 'ping') { pingSend({ k: 'pong', t: m.t }); return true; }
+    if (m.k === 'pong') {
+      if (m.t) { var r = performance.now() - m.t; pingRtt = pingRtt == null ? r : pingRtt + (r - pingRtt) * 0.4; updatePing(); }
+      return true;
+    }
+    return false;
+  }
+
   /* ---------- online: host arbitrates moves (turn-based) ---------- */
   function snapshot() {
     return {
@@ -614,6 +660,7 @@
   }
   function broadcast() { if (room) room.replaceState(snapshot()); }
   function hostReceive(m) {
+    if (pingReceive(m)) return; // older clients simply ignore ping/pong
     if (!room || !room.isHost || !S) return;
     var guestSeat = 3 - hostSeat;
     if (m.k === 'move') {
@@ -669,8 +716,10 @@
     stateSeq = 0; appliedSeq = 0; G = null; anim = null; waitingShown = false;
     lastPeerSeen = performance.now(); lastPeerBeat = 0; beatTimer = 0;
     store('played', (store('played') || 0) + 1);
+    pingRtt = null; updatePing();
     startEl.classList.add('hidden');
     stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    modeEl.classList.remove('hidden'); $('btn-pause').classList.remove('hidden');
     hidePanel();
     if (r.isHost) {
       resetGame();
@@ -695,6 +744,9 @@
         }
       });
     });
+    pingProbe();
+    if (pingTimer) clearInterval(pingTimer);
+    pingTimer = setInterval(pingProbe, 2000);
     r.on('player-left', function () { leftAlone('Your rival left the game.'); });
     r.on('closed', function (ev) { if (ev && ev.reason !== 'left') leftAlone('The game was closed.'); });
   }
@@ -703,6 +755,8 @@
     showPanel('Online', 'Game over', text, 'Main menu', openMenu, 'Main menu', openMenu);
   }
   function leaveOnline() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    pingRtt = null; updatePing();
     if (room) { var r = room; room = null; try { r.leave(); } catch (e) {} }
   }
 
@@ -710,6 +764,7 @@
   function showStage() {
     startEl.classList.add('hidden');
     stageEl.classList.remove('hidden'); hudEl.classList.remove('hidden');
+    modeEl.classList.remove('hidden'); $('btn-pause').classList.remove('hidden');
     hidePanel();
   }
   function startLocal(m) {
@@ -744,6 +799,7 @@
     playing = false; paused = false; timers = []; anim = null;
     hidePanel();
     stageEl.classList.add('hidden'); hudEl.classList.add('hidden');
+    modeEl.classList.add('hidden'); $('btn-pause').classList.add('hidden'); updatePing();
     startEl.classList.remove('hidden');
     updateRecord(); syncContinue();
   }
@@ -811,6 +867,31 @@
     window.PewPlayLobby.open({ game: GAME_ID, max: 2, title: 'Play online', gameTitle: 'Mancala', onReady: startOnline, onCancel: openMenu });
   });
   $('btn-pause').addEventListener('click', function (e) { e.currentTarget.blur(); pauseGame(); });
+  // fullscreen: red button inside the game, menu included.
+  // iPhone Safari has no element fullscreen: the button stays hidden.
+  // If the request is refused (iframe without allowfullscreen) it hides.
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+  function fsSupported() {
+    var el = document.documentElement;
+    return !!((document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+              (el.requestFullscreen || el.webkitRequestFullscreen));
+  }
+  function syncFs() { btnFs.setAttribute('aria-label', fsElement() ? 'Exit fullscreen' : 'Enter fullscreen'); }
+  if (!fsSupported()) btnFs.classList.add('hidden');
+  document.addEventListener('fullscreenchange', syncFs);
+  document.addEventListener('webkitfullscreenchange', syncFs);
+  btnFs.addEventListener('click', function (e) {
+    e.currentTarget.blur(); sClick();
+    try {
+      var pr;
+      if (fsElement()) pr = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+      else {
+        var el = document.documentElement;
+        pr = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+      }
+      if (pr && pr.catch) pr.catch(function () { btnFs.classList.add('hidden'); });
+    } catch (err) { btnFs.classList.add('hidden'); }
+  });
   var soundBtn = $('btn-sound');
   function syncSound() {
     soundBtn.setAttribute('aria-pressed', String(!muted));
