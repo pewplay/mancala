@@ -1,9 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
   "title": "Mancala",
-  "description": "Sow seeds around the board, earn extra turns and capture your rival's pits. Play the computer, a friend here, or online — free in your browser.",
-  "about": "Mancala is one of the oldest board games in the world, played with seeds and a wooden board of pits. Each player owns the six small pits on their side and a large store on their right. On your turn you scoop all the seeds from one of your pits and sow them one by one counter-clockwise into the following pits, including your own store but skipping your opponent's.\n\nTwo rules make it tactical. If your last seed lands in your store, you play again. If it lands in an empty pit on your side, you capture it together with all the seeds in the opposite pit. The game ends when one side runs out of seeds, and the player with more seeds in their store wins.\n\nPlay the computer at three levels, a friend on the same device, or a friend online with a code, with 3 to 6 seeds per pit. A Hint button shows the strongest sow, and a game against the computer or a friend can be continued later. The mode sits at the top left and a big scoreboard at the top centre shows both stores and whose turn it is; the red button at the top right gives you fullscreen, and online a small ping readout sits at the bottom left.",
-  "howToPlay": "Tap one of your pits (or its numbered button, or keys 1-6) to pick up its seeds and sow them one at a time around the board. Ending in your store gives you another turn; ending in an empty pit on your side captures the seeds opposite. The scoreboard at the top shows both stores and the turn. Press H for a hint. When either side is empty, the remaining seeds go to their owner's store and the bigger store wins.",
+  "seoTitle": "Mancala: Play Kalah Board Game Online, 2 Player",
+  "description": "Mancala is a free online board game: sow seeds, earn extra turns and capture your rival's pits against the computer or a friend.",
+  "about": "Mancala is one of the oldest board games in the world, played with seeds and a wooden board of pits. Each player owns the six small pits on their side and a large store on their right. On your turn you scoop all the seeds from one of your pits and sow them one by one counter-clockwise into the following pits, including your own store but skipping your opponent's.\n\nTwo rules make it tactical. If your last seed lands in your store, you play again. If it lands in an empty pit on your side, you capture it together with all the seeds in the opposite pit. The game ends when one side runs out of seeds, and the player with more seeds in their store wins.\n\nPlay the computer at three levels, a friend on the same device, or a friend online with a code, with 3 to 6 seeds per pit. A Hint button shows the strongest sow, and a game against the computer or a friend can be continued later. The mode sits at the top left and a big scoreboard at the top centre shows both stores and whose turn it is.",
+  "howToPlay": "Mancala is a seed-sowing board game where your goal is to collect more seeds in your store than your opponent. Tap one of your six pits, or press 1 to 6, to pick up its seeds. They are sown one by one counter-clockwise, including into your own store but skipping your opponent's. If the last seed lands in your store, you play again.\n\nIf it lands in an empty pit on your side, you capture it and all the seeds in the opposite pit. When either side is empty, the remaining seeds go to their owner's store and the bigger store wins. Start with 3 to 6 seeds per pit. Play the computer at three levels, a friend on one device, or online. Press H for a hint.",
   "controls": [
     {
       "input": "Click / Tap",
@@ -38,12 +39,16 @@
   ],
   "faq": [
     {
+      "question": "How do you play Mancala?",
+      "answer": "Choose a pit on your side and drop its seeds one at a time into the pits that follow. Earn extra turns by ending in your store, capture through empty pits, and finish with the most seeds."
+    },
+    {
       "question": "Is Mancala free to play?",
       "answer": "Yes. Mancala is free and runs in your browser, with no download or sign-up."
     },
     {
       "question": "Can I play Mancala on a phone or tablet?",
-      "answer": "Yes. Tap a pit to sow its seeds. On a phone held upright the board turns sideways so the pits stay large, and the red button at the top right gives you fullscreen."
+      "answer": "Yes. Tap a pit to sow its seeds. On a phone held upright the board turns sideways so the pits stay large."
     },
     {
       "question": "Which rules does this version use?",
@@ -51,7 +56,7 @@
     },
     {
       "question": "Can I play Mancala against a friend?",
-      "answer": "Yes. Two players can share this device, or play online: open Online, share the code with a friend, or take a quick match. You swap sides in a rematch, and a small ping readout at the bottom left shows your connection speed."
+      "answer": "Yes. Two players can share this device, or play online: open Online, share the code with a friend, or take a quick match. You swap sides in a rematch."
     },
     {
       "question": "How strong is the computer?",
